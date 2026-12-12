@@ -160,6 +160,13 @@ mark[data-hl="b"] { color: var(--hl-b); background: color-mix(in srgb, var(--hl-
 .alert .btns button { flex: 1; height: 44px; color: var(--tint); }
 .alert .btns button + button { border-left: .5px solid var(--sep); font-weight: 600; }
 
+/* docs: the jorm app, framed, so it stays inside this one home-screen app */
+#docs { position: fixed; inset: 0; z-index: 10; padding-top: env(safe-area-inset-top); background: #f5efe4; }
+@media (prefers-color-scheme: dark) { #docs { background: #1f1b16; } }
+#docs iframe { display: block; width: 100%; height: 100%; border: 0; }
+#docs-off { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  padding: 32px; text-align: center; background: var(--bg); }
+
 /* connect */
 #connect { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 18vh 32px 40px; gap: 14px; }
 #connect img { width: 96px; height: 96px; border-radius: 22px; box-shadow: var(--shadow); }
@@ -189,7 +196,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 
 <section id="list" class="screen hidden">
   <div class="topbar" id="list-top">
-    <span></span>
+    <button class="circle glass" id="to-docs" aria-label="Docs"><svg class="i"><use href="#i-doc"/></svg></button>
     <div class="mid">Shared<small id="mini-count"></small></div>
     <button class="circle glass" id="list-more" aria-label="More"><svg class="i"><use href="#i-more"/></svg></button>
   </div>
@@ -200,6 +207,14 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
   <div class="bottombar">
     <label class="search glass"><svg class="i" style="width:19px;height:19px"><use href="#i-search"/></svg><input id="q" type="search" placeholder="Search" autocomplete="off"></label>
     <button class="circle glass big-circle" id="compose" aria-label="New note"><svg class="i"><use href="#i-compose"/></svg></button>
+  </div>
+</section>
+
+<section id="docs" class="hidden">
+  <div id="docs-off" class="hidden">
+    <p>Docs needs Tailscale switched on.</p>
+    <button class="btn" id="docs-retry">Try Again</button>
+    <button class="btn alt" id="docs-close">Back to Notes</button>
   </div>
 </section>
 
@@ -224,6 +239,7 @@ a.btn { display: inline-flex; align-items: center; justify-content: center; text
 </div>
 
 <svg width="0" height="0" style="position:absolute">
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M7 3.5h7l4.5 4.5v12.5h-11.5a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 7 3.5zM13.5 4v5h5M9 13h6M9 16.5h6"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 4.5 7.5 12 15 19.5"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor" stroke="none"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>

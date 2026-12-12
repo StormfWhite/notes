@@ -1093,6 +1093,8 @@ function newNote() {
 }
 
 window.addEventListener("popstate", () => {
+  if (location.hash === "#docs") return openDocs();
+  if (!$("#docs").classList.contains("hidden")) closeDocs();
   const m = /^#n=(\w+)/.exec(location.hash);
   if (m && S.notes[m[1]]) openNote(m[1]);
   else if (current) closeEditor(true);
@@ -1157,6 +1159,50 @@ $("#list-more").addEventListener("click", () => {
     }), true],
   ]);
 });
+
+// =============================================================================================
+// Docs (the shared server on jorm, reached over Tailscale), framed inside this app
+// =============================================================================================
+
+const DOCS = location.hostname === "localhost" ? "http://localhost:8877" : "https://jorm.tail74ab32.ts.net:10013";
+let docsFrame = null, docsReady = false, docsT = 0;
+
+function loadDocs() {
+  docsFrame?.remove();
+  docsReady = false;
+  docsFrame = document.createElement("iframe");
+  docsFrame.title = "Docs";
+  docsFrame.allow = "local-network-access; local-network; clipboard-read; clipboard-write";
+  docsFrame.src = DOCS + "/?in=notes" + (S.who ? "&who=" + S.who : "");
+  $("#docs").prepend(docsFrame);
+  $("#docs-off").classList.add("hidden");
+  clearTimeout(docsT);
+  // Docs says when it is up (also from its offline copy); silence means jorm can't be reached
+  docsT = setTimeout(() => { if (!docsReady) $("#docs-off").classList.remove("hidden"); }, 7000);
+}
+
+function openDocs() {
+  if (!docsReady) loadDocs();
+  $("#docs").classList.remove("hidden");
+  S.screen = "docs"; persist();
+  if (location.hash !== "#docs") history.pushState({ docs: 1 }, "", "#docs");
+}
+
+function closeDocs() {
+  $("#docs").classList.add("hidden");
+  S.screen = ""; persist();
+  // replace, not back(): the frame keeps history entries of its own that back() would walk instead
+  if (location.hash === "#docs") history.replaceState(null, "", location.pathname + location.search);
+}
+
+addEventListener("message", (e) => {
+  if (!docsFrame || e.source !== docsFrame.contentWindow || e.origin !== DOCS) return;
+  if (e.data === "notes:ready") { docsReady = true; clearTimeout(docsT); $("#docs-off").classList.add("hidden"); }
+  if (e.data === "notes:back") closeDocs();
+});
+tap("#to-docs", openDocs);
+tap("#docs-retry", loadDocs);
+tap("#docs-close", closeDocs);
 
 // =============================================================================================
 // menus, sheets, alerts (iOS style)
@@ -1248,7 +1294,7 @@ async function enablePush(who) {
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToBytes(VAPID) });
     await content("files/upload", { path: `${ROOT}/_push/${S.device}.json`, mode: "overwrite", mute: true },
       new TextEncoder().encode(JSON.stringify({ subscription: sub.toJSON(), device: S.device, name: who, ua: navigator.userAgent, created: Date.now() })));
-    S.pushed = true; persist();
+    S.pushed = true; S.who = who.toLowerCase(); persist();
     setStatus("Notifications on — you'll hear when a shared note changes");
     setTimeout(() => setStatus(""), 5000);
   } catch (e) { setStatus("Couldn't turn on notifications: " + e.message, true); }
@@ -1261,7 +1307,7 @@ async function enablePush(who) {
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js").catch((e) => console.warn("sw", e));
   navigator.serviceWorker.addEventListener("message", (e) => {
-    if (e.data && e.data.open) { sync().then(() => openNote(e.data.open)); }
+    if (e.data && e.data.open) { closeDocs(); sync().then(() => openNote(e.data.open)); }
     if (e.data && e.data.pushed) { window.__lastPush = e.data.pushed; sync(); }
   });
 }
@@ -1277,6 +1323,7 @@ if (S.refresh) {
   const m = /^#n=(\w+)/.exec(location.hash);
   if (m && S.notes[m[1]]) openNote(m[1]);
   sync().then(() => { if (m && S.notes[m[1]] && current !== m[1]) openNote(m[1]); longpoll(); });
+  if (!m && (S.screen === "docs" || location.hash === "#docs")) openDocs();
 }
 
 // exposed for tests
