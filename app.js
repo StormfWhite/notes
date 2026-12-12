@@ -1181,8 +1181,24 @@ function loadDocs() {
   docsT = setTimeout(() => { if (!docsReady) $("#docs-off").classList.remove("hidden"); }, 7000);
 }
 
+// Chrome and Edge ask before a public page may reach a private address. A fetch is what brings that question up
+// (a frame alone just stays blank), so ask with one first and load Docs once it's answered.
+async function docsPermission() {
+  try {
+    const p = await navigator.permissions.query({ name: "local-network-access" });
+    if (p.state === "prompt") await fetch(DOCS + "/api/health", { mode: "no-cors" }).catch(() => {});
+    return (await navigator.permissions.query({ name: "local-network-access" })).state !== "denied";
+  } catch { return true; }                      // Safari, Firefox: nothing to ask
+}
+
+async function startDocs() {
+  if (await docsPermission()) return loadDocs();
+  $("#docs-why").textContent = "This browser is blocking Docs. Click the icon left of the address and allow Local network access.";
+  $("#docs-off").classList.remove("hidden");
+}
+
 function openDocs() {
-  if (!docsReady) loadDocs();
+  if (!docsReady && !docsFrame?.isConnected) startDocs();
   $("#docs").classList.remove("hidden");
   S.screen = "docs"; persist();
   if (location.hash !== "#docs") history.pushState({ docs: 1 }, "", "#docs");
@@ -1201,7 +1217,7 @@ addEventListener("message", (e) => {
   if (e.data === "notes:back") closeDocs();
 });
 tap("#to-docs", openDocs);
-tap("#docs-retry", loadDocs);
+tap("#docs-retry", startDocs);
 tap("#docs-close", closeDocs);
 
 // =============================================================================================
