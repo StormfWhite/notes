@@ -454,6 +454,8 @@ async function doSync() {
   if (!S.refresh) return;
   await flush();
   const changed = new Set();
+  await pushFolders();
+  if (!S.folders) await pullFolders();
   if (!S.cursor) {
     // first run: list the folder (revs + cursor), then fetch it all as one zip — the same trick the phone uses
     setStatus("Getting notes…");
@@ -487,6 +489,7 @@ async function doSync() {
     for (;;) {
       for (const e of page.entries) {
         const pl = e.path_lower;
+        if (pl === FOLDERS.toLowerCase()) { await pullFolders(); changed.add(""); continue; }
         if (!isNotePath(pl)) continue;
         if (e[".tag"] === "deleted") {
           const id = idOf(pl);
@@ -664,10 +667,84 @@ function groupOf(ms) {
   return d.getFullYear() === now.getFullYear() ? d.toLocaleDateString([], { month: "long" }) : String(d.getFullYear());
 }
 
+// ---- folders: subfolders of Shared; empty ones are declared in _folders.json, the list Storm's apps also use
+const FOLDERS = ROOT + "/_folders.json";
+let folder = "";                                   // "" = the top, else "Shared/Name"
+const leaf = (f) => f.slice(SHARED.length + 1);
+
+function folderList() {
+  const set = new Set((S.folders || []).filter((f) => f.startsWith(SHARED + "/")));
+  for (const n of shared()) if (n.folder !== SHARED) set.add(n.folder);
+  for (const op of S.fops || []) { if (op.del) set.delete(op.del); if (op.add) set.add(op.add); }
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+const applyOps = (list, ops) => ops.reduce((l, op) => {
+  if (op.del) l = l.filter((f) => f !== op.del);
+  if (op.add && !l.includes(op.add)) l = [...l, op.add];
+  return l;
+}, list);
+
+async function pullFolders() {
+  try { S.folders = JSON.parse((await downloadText(FOLDERS)).text); }
+  catch (e) { if (e.status !== 409) throw e; S.folders = [SHARED]; }
+  persist();
+}
+/** Send folder changes made here: read the newest list, apply them, write it back. */
+async function pushFolders() {
+  const ops = (S.fops || []).slice();
+  if (!ops.length) return;
+  await pullFolders();
+  const next = applyOps(S.folders, ops);
+  await content("files/upload", { path: FOLDERS, mode: "overwrite", mute: true }, new TextEncoder().encode(JSON.stringify(next)));
+  S.folders = next; S.fops = S.fops.slice(ops.length); persist();
+}
+function folderOps(...ops) { S.fops = [...(S.fops || []), ...ops]; persist(); sync(); }
+
+function goFolder(f, push = true) {
+  folder = f;
+  if (push) history.pushState({ f }, "", f ? "#f=" + encodeURIComponent(leaf(f)) : location.pathname + location.search);
+  renderList(); scrollTo(0, 0);
+}
+const folderFromHash = () => { const m = /^#f=(.+)$/.exec(location.hash); return m ? SHARED + "/" + decodeURIComponent(m[1]) : ""; };
+
+function askName(title, value, ok) {
+  alertBox(title, "", "Save", false, () => {
+    const name = input.value.replace(/[\/\n\r|#]/g, " ").trim();
+    if (name) ok(SHARED + "/" + name);
+  });
+  const input = document.createElement("textarea");
+  input.rows = 1; input.value = value;
+  document.querySelector(".alert:last-of-type .msg").appendChild(input);
+  input.focus(); input.select();
+}
+function moveNotes(from, to) {
+  for (const n of shared()) if (n.folder === from) edited(n.id, (x) => { x.folder = to; });
+}
+const newFolder = () => askName("New Folder", "", (f) => { folderOps({ add: f }); goFolder(f); });
+const renameFolder = () => askName("Rename Folder", leaf(folder), (to) => {
+  const from = folder;
+  if (to === from) return;
+  folderOps({ del: from, add: to }); moveNotes(from, to);
+  folder = to; history.replaceState(null, "", "#f=" + encodeURIComponent(leaf(to))); renderList();
+});
+const deleteFolder = () => alertBox("Delete Folder?", "Its notes are kept and move to Shared.", "Delete", true, () => {
+  const from = folder;
+  folderOps({ del: from }); moveNotes(from, SHARED);
+  history.replaceState(null, "", location.pathname + location.search); goFolder("", false);
+});
+
 function renderList() {
   const q = $("#q").value.trim().toLowerCase();
   let notes = shared().sort((a, b) => b.modified - a.modified);
-  $("#count").textContent = $("#mini-count").textContent = notes.length === 1 ? "1 Note" : `${notes.length} Notes`;
+  if (folder && !folderList().includes(folder)) folder = "";
+  const name = folder ? leaf(folder) : SHARED;
+  $("#list h1.big").textContent = name;
+  $("#list-top .mid").firstChild.textContent = name;
+  $("#to-docs").classList.toggle("hidden", !!folder);
+  $("#to-top").classList.toggle("hidden", !folder);
+  const all = notes;
+  if (!q) notes = notes.filter((n) => n.folder === (folder || SHARED));      // a search looks everywhere
+  $("#count").textContent = $("#mini-count").textContent = (folder ? notes : all).length === 1 ? "1 Note" : `${(folder ? notes : all).length} Notes`;
   if (q) notes = notes.filter((n) => n.body.toLowerCase().includes(q));
   const groups = [];
   const pinned = notes.filter((n) => n.pinned);
@@ -678,11 +755,14 @@ function renderList() {
     groups[groups.length - 1][1].push(n);
   }
   const rows = $("#rows");
+  const dirs = !q && !folder ? folderList() : [];
+  const dirHtml = dirs.length ? `<div class="card">${dirs.map((f) => `<button class="row dir" data-dir="${esc(f)}"><svg class="i"><use href="#i-folder"/></svg>` +
+    `<span class="t">${esc(leaf(f))}</span><span class="n">${all.filter((n) => n.folder === f).length}</span></button>`).join("")}</div>` : "";
   if (!notes.length) {
-    rows.innerHTML = `<div class="empty">${q ? "No results" : S.cursor ? "No shared notes yet.<br>Tap the pencil to start one." : "Getting notes…"}</div>`;
+    rows.innerHTML = dirHtml + (dirs.length ? "" : `<div class="empty">${q ? "No results" : !S.cursor ? "Getting notes…" : folder ? "Nothing in here yet.<br>Tap the pencil to start a note." : "No shared notes yet.<br>Tap the pencil to start one."}</div>`);
     return;
   }
-  rows.innerHTML = groups.map(([g, ns]) =>
+  rows.innerHTML = dirHtml + groups.map(([g, ns]) =>
     `<div class="section">${g === "Pinned" ? '<svg class="i" style="width:18px;height:18px;color:var(--tint)"><use href="#i-pin"/></svg>' : ""}${esc(g)}</div>` +
     `<div class="card">${ns.map((n) => `<button class="row" data-id="${esc(n.id)}"><div class="t">${esc(titleOf(n))}</div>` +
       `<div class="s"><b>${esc(whenShort(n.modified))}</b>${esc(previewOf(n))}</div></button>`).join("")}</div>`).join("");
@@ -1086,7 +1166,7 @@ function closeEditor(fromPop) {
 function newNote() {
   const id = crypto.getRandomValues(new Uint32Array(2)).reduce((s, v) => s + v.toString(16).padStart(8, "0"), "").slice(0, 12);
   const now = Date.now();
-  const n = { id, created: now, modified: now, folder: SHARED, source: "", pinned: false, dismissed: false, locked: false, deleted: 0, by: "web:" + S.device, body: "" };
+  const n = { id, created: now, modified: now, folder: folder || SHARED, source: "", pinned: false, dismissed: false, locked: false, deleted: 0, by: "web:" + S.device, body: "" };
   S.notes[id] = { rev: "", base: "", text: serializeNote(n) };
   persist();
   openNote(id, true);
@@ -1095,6 +1175,7 @@ function newNote() {
 window.addEventListener("popstate", () => {
   if (location.hash === "#docs") return openDocs();
   if (!$("#docs").classList.contains("hidden")) closeDocs();
+  if (!/^#n=/.test(location.hash) && folder !== folderFromHash()) { folder = folderFromHash(); renderList(); }
   const m = /^#n=(\w+)/.exec(location.hash);
   if (m && S.notes[m[1]]) openNote(m[1]);
   else if (current) closeEditor(true);
@@ -1121,7 +1202,11 @@ if (window.visualViewport) {
 // list header turns compact once the big title scrolls away
 addEventListener("scroll", () => $("#list-top").classList.toggle("small", scrollY > 40), { passive: true });
 
-$("#rows").addEventListener("click", (e) => { const r = e.target.closest(".row"); if (r) openNote(r.dataset.id); });
+$("#rows").addEventListener("click", (e) => {
+  const r = e.target.closest(".row");
+  if (r) r.dataset.dir ? goFolder(r.dataset.dir) : openNote(r.dataset.id);
+});
+tap("#to-top", () => { history.replaceState(null, "", location.pathname + location.search); goFolder("", false); });
 $("#q").addEventListener("input", renderList);
 tap("#compose", newNote);
 $("#back").addEventListener("click", () => closeEditor());
@@ -1139,6 +1224,11 @@ $("#ed-more").addEventListener("click", () => {
       for (const el of ed.children) if (el.dataset.k === "open") lastOpen = el;
       if (lastOpen) { let at = lastOpen; for (const d of done) { at.after(d); at = d; } editorChanged(); }
     }],
+    ["Move to Folder", "i-folder", () => setTimeout(() => {
+      const id = current;
+      menu($("#ed-more"), [SHARED, ...folderList()].filter((f) => f !== parseNote(S.notes[id].text).folder).map((f) =>
+        [f === SHARED ? SHARED : leaf(f), "i-folder", () => { commitEditor(); edited(id, (x) => { x.folder = f; }); renderList(); }]));
+    }, 220)],
     null,
     ["Delete", "i-trash", () => alertBox("Delete Note?", "It goes to Recently Deleted on Storm's side.", "Delete", true, () => {
       const id = current; commitEditor(); edited(id, (x) => { x.deleted = Date.now(); }); closeEditor();
@@ -1152,6 +1242,7 @@ $("#list-more").addEventListener("click", () => {
       ["This is Joanna's phone", "i-bell", () => enablePush("Joanna")],
       ["This is Storm's phone", "i-bell", () => enablePush("Storm")],
     ])],
+    ...(folder ? [["Rename Folder", "i-folder", renameFolder], ["Delete Folder", "i-trash", deleteFolder, true]] : [["New Folder", "i-folder", newFolder]]),
     ["Sync Now", "i-sync", () => { setStatus("Syncing…"); sync(); }],
     null,
     ["Disconnect Dropbox", "i-logout", () => alertBox("Disconnect?", "Notes stay in Dropbox. You'll need a new code to connect again.", "Disconnect", true, () => {
@@ -1334,6 +1425,7 @@ document.addEventListener("visibilitychange", () => {
 addEventListener("online", () => sync());
 addEventListener("pagehide", commitEditor);
 
+folder = folderFromHash();
 show();
 if (S.refresh) {
   const m = /^#n=(\w+)/.exec(location.hash);
